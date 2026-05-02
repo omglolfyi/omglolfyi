@@ -95,6 +95,8 @@ const emptyDragState: DragState = {
 };
 
 const tasteStorageKey = "omglolfyi:taste:v1";
+const swipeHintStorageKey = "omglolfyi:swipe-hint-swipes:v2";
+const swipeHintDismissAfter = 3;
 
 const topicSignals: { topic: string; terms: string[] }[] = [
   { topic: "agents", terms: ["agent", "agentic", "workflow", "automation"] },
@@ -478,24 +480,20 @@ function StoryDeckCard({
       </div>
 
       <div
-        className="pointer-events-none absolute left-5 top-1/2 z-20 grid h-14 w-14 -translate-y-1/2 place-items-center rounded-full border border-white/20 bg-black/45 text-2xl text-white shadow-2xl backdrop-blur transition"
+        className={`pointer-events-none absolute left-1/2 top-1/2 z-20 grid h-20 w-20 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border text-4xl font-black shadow-2xl backdrop-blur transition ${
+          activeDirection === "more"
+            ? "border-[#b7ff00]/70 bg-[#b7ff00] text-zinc-950"
+            : "border-white/20 bg-black/55 text-white"
+        }`}
         style={{
-          opacity: activeDirection === "less" ? dragPower : 0,
-          transform: `translateY(-50%) scale(${0.85 + dragPower * 0.25})`,
+          opacity: dragPower,
+          transform: `translate(-50%, -50%) scale(${0.82 + dragPower * 0.32}) rotate(${
+            activeDirection === "more" ? "-8deg" : "8deg"
+          })`,
         }}
         aria-hidden="true"
       >
-        ×
-      </div>
-      <div
-        className="pointer-events-none absolute right-5 top-1/2 z-20 grid h-14 w-14 -translate-y-1/2 place-items-center rounded-full border border-white/20 bg-[#b7ff00] text-2xl text-zinc-950 shadow-2xl transition"
-        style={{
-          opacity: activeDirection === "more" ? dragPower : 0,
-          transform: `translateY(-50%) scale(${0.85 + dragPower * 0.25})`,
-        }}
-        aria-hidden="true"
-      >
-        ♥
+        {activeDirection === "more" ? "♥" : "×"}
       </div>
 
       <div className="absolute left-5 right-5 top-5 z-10 flex flex-wrap items-center gap-2">
@@ -573,6 +571,7 @@ export default function Home() {
   const [reviewedStoryIds, setReviewedStoryIds] = useState<Set<string>>(() => new Set());
   const [drag, setDrag] = useState<DragState>(emptyDragState);
   const [exitAction, setExitAction] = useState<DeckAction | null>(null);
+  const [swipeHintSwipes, setSwipeHintSwipes] = useState(swipeHintDismissAfter);
   const latestEditionRef = useRef<DailyEdition | null>(null);
   const dragRef = useRef<DragState>(emptyDragState);
 
@@ -653,6 +652,18 @@ export default function Home() {
     setDrag(nextDrag);
   }, []);
 
+  const recordSwipeHintProgress = useCallback(() => {
+    setSwipeHintSwipes((currentCount) => {
+      const nextCount = Math.min(swipeHintDismissAfter, currentCount + 1);
+      try {
+        window.localStorage.setItem(swipeHintStorageKey, String(nextCount));
+      } catch {
+        // Non-critical: the hint can safely reappear if storage is unavailable.
+      }
+      return nextCount;
+    });
+  }, []);
+
   const movePastStory = useCallback((item: BriefingItem) => {
     setReviewedStoryIds((currentIds) => new Set([...currentIds, item.id]));
     commitDrag(emptyDragState);
@@ -674,10 +685,11 @@ export default function Home() {
         return;
       }
 
+      recordSwipeHintProgress();
       setExitAction(action);
       window.setTimeout(() => applyDeckAction(item, action), 260);
     },
-    [applyDeckAction, exitAction]
+    [applyDeckAction, recordSwipeHintProgress, exitAction]
   );
 
   useEffect(() => {
@@ -699,6 +711,15 @@ export default function Home() {
     }
 
     setIsTasteLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    try {
+      const storedCount = Number.parseInt(window.localStorage.getItem(swipeHintStorageKey) ?? "0", 10);
+      setSwipeHintSwipes(Number.isFinite(storedCount) ? Math.min(swipeHintDismissAfter, Math.max(0, storedCount)) : 0);
+    } catch {
+      setSwipeHintSwipes(0);
+    }
   }, []);
 
   useEffect(() => {
@@ -888,6 +909,7 @@ export default function Home() {
   const completedCount = visibleStories.length - deckStories.length;
   const progressCurrent = visibleStories.length > 0 ? Math.min(visibleStories.length, completedCount + 1) : 0;
   const trainedCategory = mostTrainedCategory(tasteProfile);
+  const shouldShowSwipeHint = swipeHintSwipes < swipeHintDismissAfter;
 
   const handleDeckDragEnd = (event: React.PointerEvent<HTMLElement>) => {
     const currentDrag = dragRef.current;
@@ -1016,6 +1038,19 @@ export default function Home() {
             </div>
           </div>
 
+          <div className="mb-2 h-5 text-center">
+            <p
+              className={`text-[11px] font-black uppercase tracking-normal text-zinc-500 transition-opacity duration-200 ${
+                shouldShowSwipeHint && currentStory ? "opacity-100" : "opacity-0"
+              }`}
+              aria-hidden={!shouldShowSwipeHint || !currentStory}
+            >
+              <span className="text-[#ff2b2b]">Swipe left for less</span>
+              <span className="px-2 text-zinc-400">·</span>
+              <span className="text-zinc-950">Swipe right for more</span>
+            </p>
+          </div>
+
           <div
             tabIndex={0}
             onKeyDown={handleDeckKeyDown}
@@ -1029,7 +1064,10 @@ export default function Home() {
             )}
 
             {currentStory ? (
-              <div key={currentStory.id} className="swipe-card-enter relative z-10">
+              <div
+                key={currentStory.id}
+                className={`swipe-card-enter relative z-10 ${shouldShowSwipeHint ? "swipe-card-hint" : ""}`}
+              >
                 <StoryDeckCard
                   drag={drag}
                   exitAction={exitAction}
