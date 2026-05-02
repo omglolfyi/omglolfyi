@@ -416,7 +416,7 @@ function StoryDeckCard({
 
   return (
     <article
-      className="relative h-[calc(100dvh-260px-env(safe-area-inset-bottom))] min-h-[420px] max-h-[620px] cursor-grab touch-none select-none overflow-hidden rounded-[28px] border border-white/10 bg-zinc-950 shadow-[0_28px_80px_rgba(0,0,0,0.38)] active:cursor-grabbing md:h-[min(72svh,680px)] md:min-h-[500px] md:max-h-none"
+      className="relative h-[clamp(420px,calc(100dvh-185px-env(safe-area-inset-bottom)),720px)] cursor-grab touch-none select-none overflow-hidden rounded-[28px] border border-white/10 bg-zinc-950 shadow-[0_28px_80px_rgba(0,0,0,0.38)] active:cursor-grabbing md:h-[min(74svh,720px)]"
       style={{
         transform,
         opacity: exitAction ? 0 : 1,
@@ -434,6 +434,14 @@ function StoryDeckCard({
       onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
     >
+      <div
+        className="pointer-events-none absolute inset-y-0 left-0 z-10 w-24 bg-gradient-to-r from-[#ff2b2b]/35 to-transparent transition-opacity"
+        style={{ opacity: activeDirection === "less" ? Math.max(0.24, dragPower) : 0.18 }}
+      />
+      <div
+        className="pointer-events-none absolute inset-y-0 right-0 z-10 w-24 bg-gradient-to-l from-[#b7ff00]/40 to-transparent transition-opacity"
+        style={{ opacity: activeDirection === "more" ? Math.max(0.24, dragPower) : 0.18 }}
+      />
       {hasImage ? (
         // RSS images come from arbitrary publisher/CDN hosts, so use a normal image instead of Next's host allowlist.
         // eslint-disable-next-line @next/next/no-img-element
@@ -469,6 +477,27 @@ function StoryDeckCard({
         {activeDirection === "more" ? "More" : "Less"}
       </div>
 
+      <div
+        className="pointer-events-none absolute left-5 top-1/2 z-20 grid h-14 w-14 -translate-y-1/2 place-items-center rounded-full border border-white/20 bg-black/45 text-2xl text-white shadow-2xl backdrop-blur transition"
+        style={{
+          opacity: activeDirection === "less" ? dragPower : 0,
+          transform: `translateY(-50%) scale(${0.85 + dragPower * 0.25})`,
+        }}
+        aria-hidden="true"
+      >
+        ×
+      </div>
+      <div
+        className="pointer-events-none absolute right-5 top-1/2 z-20 grid h-14 w-14 -translate-y-1/2 place-items-center rounded-full border border-white/20 bg-[#b7ff00] text-2xl text-zinc-950 shadow-2xl transition"
+        style={{
+          opacity: activeDirection === "more" ? dragPower : 0,
+          transform: `translateY(-50%) scale(${0.85 + dragPower * 0.25})`,
+        }}
+        aria-hidden="true"
+      >
+        ♥
+      </div>
+
       <div className="absolute left-5 right-5 top-5 z-10 flex flex-wrap items-center gap-2">
         {isNew && (
           <span className="rounded-full border border-white/20 bg-white/90 px-3 py-1 text-xs font-black text-zinc-950">
@@ -497,12 +526,7 @@ function StoryDeckCard({
           ))}
         </div>
 
-        <div className="mt-5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-[11px] font-black uppercase tracking-normal text-white/60">
-            <span>Swipe left</span>
-            <span className="h-1 w-1 rounded-full bg-white/30" />
-            <span>Swipe right</span>
-          </div>
+        <div className="mt-5 flex justify-end">
           <a
             href={item.link}
             target="_blank"
@@ -997,16 +1021,10 @@ export default function Home() {
             onKeyDown={handleDeckKeyDown}
             className="relative mx-auto max-w-[440px] outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-4"
           >
-            {currentStory && (
-              <div className="mb-3 flex items-center justify-between px-2 text-xs font-black uppercase tracking-normal text-zinc-500">
-                <span className="text-[#ff2b2b]">← Less like this</span>
-                <span className="text-zinc-950">More like this →</span>
-              </div>
-            )}
             {nextStory && (
               <>
-                <div className="pointer-events-none absolute inset-x-5 top-12 z-0 h-[calc(100dvh-260px-env(safe-area-inset-bottom))] min-h-[420px] max-h-[620px] rotate-3 rounded-[28px] border border-zinc-300 bg-white shadow-[4px_4px_0_#d4d4d8] md:h-[min(76svh,720px)] md:min-h-[520px] md:max-h-none" />
-                <div className="pointer-events-none absolute inset-x-8 top-16 z-0 h-[calc(100dvh-260px-env(safe-area-inset-bottom))] min-h-[420px] max-h-[620px] rotate-6 rounded-[28px] border border-zinc-200 bg-white md:h-[min(76svh,720px)] md:min-h-[520px] md:max-h-none" />
+                <div className="pointer-events-none absolute inset-x-5 top-3 z-0 h-[clamp(420px,calc(100dvh-185px-env(safe-area-inset-bottom)),720px)] rotate-3 rounded-[28px] border border-zinc-300 bg-white shadow-[4px_4px_0_#d4d4d8] md:h-[min(74svh,720px)]" />
+                <div className="pointer-events-none absolute inset-x-8 top-6 z-0 h-[clamp(420px,calc(100dvh-185px-env(safe-area-inset-bottom)),720px)] rotate-6 rounded-[28px] border border-zinc-200 bg-white md:h-[min(74svh,720px)]" />
               </>
             )}
 
@@ -1052,10 +1070,6 @@ export default function Home() {
               </div>
             )}
           </div>
-
-          <footer className="py-5 text-xs font-semibold text-zinc-500">
-            Swipe right for more like this. Swipe left for less.
-          </footer>
         </section>
       )}
     </main>
