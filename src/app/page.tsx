@@ -1,11 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { sourceAccess, type AccessStatus } from "@/lib/source-access";
+import { type AccessStatus } from "@/lib/source-access";
 
 type EditionType = "am" | "pm";
 type BriefingCategory = "omg" | "lol" | "fyi";
-type StoryFilter = BriefingCategory | "all";
 
 interface BriefingItem {
   id: string;
@@ -66,13 +65,34 @@ interface TasteProfile {
   hiddenStoryIds: string[];
   likedStoryIds: string[];
   dislikedStoryIds: string[];
+  skippedStoryIds: string[];
   categoryWeights: Record<BriefingCategory, number>;
   sourceWeights: Record<string, number>;
   topicWeights: Record<string, number>;
+  trainingActions: number;
   lastVisitedAt: string | null;
 }
 
 type TasteSignal = "more" | "less";
+type DeckAction = TasteSignal;
+
+interface DragState {
+  pointerId: number | null;
+  startX: number;
+  startY: number;
+  x: number;
+  y: number;
+  isDragging: boolean;
+}
+
+const emptyDragState: DragState = {
+  pointerId: null,
+  startX: 0,
+  startY: 0,
+  x: 0,
+  y: 0,
+  isDragging: false,
+};
 
 const tasteStorageKey = "omglolfyi:taste:v1";
 
@@ -93,28 +113,19 @@ const topicSignals: { topic: string; terms: string[] }[] = [
 
 const categoryMarks: Record<
   BriefingCategory,
-  { label: string; className: string; accent: string; line: string; point: string }
+  { label: string; className: string }
 > = {
   omg: {
     label: "OMG",
     className: "border-[#ff2b2b] bg-[#ff2b2b] text-white",
-    accent: "bg-[#ff2b2b]",
-    line: "Stakes, power, trust.",
-    point: "When the AI story has consequences.",
   },
   lol: {
     label: "LOL",
     className: "border-[#b7ff00] bg-[#b7ff00] text-zinc-950",
-    accent: "bg-[#b7ff00]",
-    line: "Absurd, but useful.",
-    point: "When the weird part tells the truth.",
   },
   fyi: {
     label: "FYI",
     className: "border-[#00a7b5] bg-[#00a7b5] text-white",
-    accent: "bg-[#00a7b5]",
-    line: "Useful context.",
-    point: "When the change is worth remembering.",
   },
 };
 
@@ -124,19 +135,17 @@ function createDefaultTasteProfile(): TasteProfile {
     hiddenStoryIds: [],
     likedStoryIds: [],
     dislikedStoryIds: [],
+    skippedStoryIds: [],
     categoryWeights: { omg: 0, lol: 0, fyi: 0 },
     sourceWeights: {},
     topicWeights: {},
+    trainingActions: 0,
     lastVisitedAt: null,
   };
 }
 
 function uniqueValues(values: string[]): string[] {
   return Array.from(new Set(values.filter(Boolean)));
-}
-
-function toggleValue(values: string[], value: string): string[] {
-  return values.includes(value) ? values.filter((item) => item !== value) : uniqueValues([value, ...values]);
 }
 
 function clampWeight(value: number): number {
@@ -182,9 +191,14 @@ function parseTasteProfile(rawProfile: string | null): TasteProfile {
       hiddenStoryIds: normalizeStringArray(parsedProfile.hiddenStoryIds),
       likedStoryIds: normalizeStringArray(parsedProfile.likedStoryIds),
       dislikedStoryIds: normalizeStringArray(parsedProfile.dislikedStoryIds),
+      skippedStoryIds: normalizeStringArray(parsedProfile.skippedStoryIds),
       categoryWeights: normalizeCategoryWeights(parsedProfile.categoryWeights),
       sourceWeights: normalizeWeightRecord(parsedProfile.sourceWeights),
       topicWeights: normalizeWeightRecord(parsedProfile.topicWeights),
+      trainingActions:
+        typeof parsedProfile.trainingActions === "number" && Number.isFinite(parsedProfile.trainingActions)
+          ? Math.max(0, Math.floor(parsedProfile.trainingActions))
+          : 0,
       lastVisitedAt: typeof parsedProfile.lastVisitedAt === "string" ? parsedProfile.lastVisitedAt : null,
     };
   } catch {
@@ -236,6 +250,8 @@ function tuneStory(profile: TasteProfile, item: BriefingItem, signal: TasteSigna
     ...profile,
     likedStoryIds,
     dislikedStoryIds,
+    skippedStoryIds: profile.skippedStoryIds.filter((storyId) => storyId !== item.id),
+    trainingActions: profile.trainingActions + 1,
     categoryWeights: {
       ...profile.categoryWeights,
       [item.category]: clampWeight((profile.categoryWeights[item.category] ?? 0) + direction),
@@ -254,22 +270,17 @@ function tuneStory(profile: TasteProfile, item: BriefingItem, signal: TasteSigna
   };
 }
 
-function formatTime(value: string): string {
-  return new Intl.DateTimeFormat(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(new Date(value));
+function deckActionMessage(action: DeckAction): string {
+  if (action === "more") return "Agent training saved. Similar AI stories move up.";
+  if (action === "less") return "Agent training saved. This angle gets dialed down.";
+  return "Agent training saved.";
 }
 
-function formatCountdown(ms: number): string {
-  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  const paddedMinutes = String(minutes).padStart(2, "0");
-  const paddedSeconds = String(seconds).padStart(2, "0");
+function mostTrainedCategory(profile: TasteProfile): BriefingCategory | null {
+  const entries = Object.entries(profile.categoryWeights) as [BriefingCategory, number][];
+  const [category, weight] = entries.sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))[0] ?? [];
 
-  return `${hours}:${paddedMinutes}:${paddedSeconds}`;
+  return category && weight !== 0 ? category : null;
 }
 
 function formatRelativeTime(value: string): string {
@@ -323,26 +334,6 @@ function formatPublishedDate(value: string): string {
   }).format(date);
 }
 
-function formatSourceRollcall(sources: string[]): string {
-  if (sources.length === 0) {
-    return "the current stack";
-  }
-
-  if (sources.length === 1) {
-    return sources[0];
-  }
-
-  if (sources.length === 2) {
-    return `${sources[0]} and ${sources[1]}`;
-  }
-
-  if (sources.length === 3) {
-    return `${sources[0]}, ${sources[1]}, and ${sources[2]}`;
-  }
-
-  return `${sources[0]}, ${sources[1]}, ${sources[2]}, and ${sources.length - 3} more`;
-}
-
 function scanCompleteMessage(edition: DailyEdition, scan?: ScanStats): string {
   if (scan?.rawArticleCount) {
     return `Scan complete: refreshed ${scan.rawArticleCount} source items into ${scan.topStoryCount} ranked signals.`;
@@ -363,219 +354,168 @@ function CategoryMark({ category }: { category: BriefingCategory }) {
   );
 }
 
-function StoryArt({ item, isLead = false }: { item: BriefingItem; isLead?: boolean }) {
-  const imageSrc = item.image;
-
-  if (!imageSrc) {
-    return null;
-  }
+function DeckProgress({ current, total }: { current: number; total: number }) {
+  const percent = total > 0 ? Math.min(100, Math.max(0, (current / total) * 100)) : 0;
 
   return (
-    <div className="relative self-start overflow-hidden rounded-sm border-2 border-zinc-950 bg-white">
-      {/* RSS images come from arbitrary publisher/CDN hosts, so use a normal image instead of Next's host allowlist. */}
-      <img
-        src={imageSrc}
-        alt={item.title}
-        loading={isLead ? "eager" : "lazy"}
-        decoding="async"
-        className={`${isLead ? "aspect-[4/3]" : "aspect-[5/4]"} block w-full object-cover saturate-125 contrast-110`}
+    <div
+      className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200"
+      aria-label={`Story ${current} of ${total}`}
+      role="progressbar"
+      aria-valuemin={0}
+      aria-valuemax={total}
+      aria-valuenow={current}
+    >
+      <div
+        className="h-full rounded-full bg-zinc-950 transition-[width] duration-300 ease-out"
+        style={{ width: `${percent}%` }}
       />
     </div>
   );
 }
 
-function SourceStack({ item, relatedLinks }: { item: BriefingItem; relatedLinks: BriefingItem["relatedLinks"] }) {
-  const rawSourceLinks: {
-    accessStatus?: AccessStatus;
-    extractionStatus?: BriefingItem["extractionStatus"];
-    link: string;
-    source: string;
-    title: string;
-  }[] = [
-    {
-      title: item.title,
-      source: item.source,
-      link: item.link,
-      accessStatus: item.accessStatus,
-      extractionStatus: item.extractionStatus,
-    },
-    ...relatedLinks,
-  ];
-  const sourceLinks = rawSourceLinks
-    .map((sourceLink) => ({
-      ...sourceLink,
-      access: sourceAccess(sourceLink.source, sourceLink.link),
-    }))
-    .sort((a, b) => a.access.rank - b.access.rank || a.source.localeCompare(b.source));
-  const dedupedSourceLinks = sourceLinks.filter(
-    (sourceLink, index) =>
-      sourceLinks.findIndex((candidate) => candidate.link === sourceLink.link || candidate.source === sourceLink.source) === index
-  );
-  const sourceCount = dedupedSourceLinks.length;
-  const hasNonOpenSource = dedupedSourceLinks.some((sourceLink) => sourceLink.access.status !== "open");
-
-  return (
-    <div className="border border-zinc-200 bg-zinc-50 px-3 py-2 text-zinc-700">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs font-black uppercase tracking-normal text-zinc-500">
-          Source stack
-          {hasNonOpenSource && <span className="ml-2 font-bold normal-case text-zinc-400">open links first</span>}
-        </p>
-        <p className="text-xs font-bold uppercase tracking-normal text-zinc-400">
-          {sourceCount} {sourceCount === 1 ? "source" : "sources"}
-        </p>
-      </div>
-      <div className="flex flex-wrap gap-2">
-        {dedupedSourceLinks.map((sourceLink, index) => (
-          <a
-            key={sourceLink.link}
-            href={sourceLink.link}
-            target="_blank"
-            rel="noreferrer"
-            title={sourceLink.title}
-            className={`rounded-sm border px-2 py-1 text-xs font-bold transition hover:border-zinc-950 hover:text-zinc-950 ${
-              index === 0
-                ? "border-zinc-950 bg-white text-zinc-950"
-                : "border-zinc-300 bg-white text-zinc-700"
-            }`}
-          >
-            {sourceLink.source}
-            {sourceLink.access.status !== "open" && (
-              <span className="ml-2 border-l border-zinc-300 pl-2 text-[10px] font-black uppercase text-zinc-400">
-                {sourceLink.access.label}
-              </span>
-            )}
-          </a>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function StoryControls({
-  isDisliked,
-  isLiked,
-  isSaved,
-  onHide,
-  onSave,
-  onSignal,
-}: {
-  isDisliked: boolean;
-  isLiked: boolean;
-  isSaved: boolean;
-  onHide: () => void;
-  onSave: () => void;
-  onSignal: (signal: TasteSignal) => void;
-}) {
-  const baseButtonClass =
-    "rounded-sm border border-zinc-300 px-2 py-1 text-xs font-bold text-zinc-600 transition hover:border-zinc-950 hover:text-zinc-950";
-
-  return (
-    <div className="flex flex-wrap items-center gap-2" aria-label="Tune this feed">
-      <button
-        type="button"
-        onClick={onSave}
-        aria-pressed={isSaved}
-        className={`${baseButtonClass} ${isSaved ? "border-zinc-950 bg-zinc-950 text-white hover:text-white" : "bg-white"}`}
-      >
-        {isSaved ? "Saved" : "Save"}
-      </button>
-      <button
-        type="button"
-        onClick={() => onSignal("more")}
-        aria-pressed={isLiked}
-        className={`${baseButtonClass} ${isLiked ? "border-[#b7ff00] bg-[#b7ff00] text-zinc-950" : "bg-white"}`}
-      >
-        More like this
-      </button>
-      <button
-        type="button"
-        onClick={() => onSignal("less")}
-        aria-pressed={isDisliked}
-        className={`${baseButtonClass} ${isDisliked ? "border-zinc-950 bg-zinc-200 text-zinc-950" : "bg-white"}`}
-      >
-        Less
-      </button>
-      <button type="button" onClick={onHide} className={`${baseButtonClass} bg-white`}>
-        Hide
-      </button>
-    </div>
-  );
-}
-
-function StoryItem({
+function StoryDeckCard({
+  drag,
+  exitAction,
   item,
-  isDisliked = false,
-  isLead = false,
-  isLiked = false,
-  isNew = false,
-  isSaved = false,
-  onHide,
-  onSave,
-  onSignal,
+  isNew,
+  onDragCancel,
+  onDragEnd,
+  onDragMove,
+  onDragStart,
+  onMouseEnd,
+  onMouseMove,
+  onMouseStart,
+  onTouchEnd,
+  onTouchMove,
+  onTouchStart,
 }: {
+  drag: DragState;
+  exitAction: DeckAction | null;
   item: BriefingItem;
-  isDisliked?: boolean;
-  isLead?: boolean;
-  isLiked?: boolean;
-  isNew?: boolean;
-  isSaved?: boolean;
-  onHide: () => void;
-  onSave: () => void;
-  onSignal: (signal: TasteSignal) => void;
+  isNew: boolean;
+  onDragCancel: () => void;
+  onDragEnd: (event: React.PointerEvent<HTMLElement>) => void;
+  onDragMove: (event: React.PointerEvent<HTMLElement>) => void;
+  onDragStart: (event: React.PointerEvent<HTMLElement>) => void;
+  onMouseEnd: () => void;
+  onMouseMove: (event: React.MouseEvent<HTMLElement>) => void;
+  onMouseStart: (event: React.MouseEvent<HTMLElement>) => void;
+  onTouchEnd: () => void;
+  onTouchMove: (event: React.TouchEvent<HTMLElement>) => void;
+  onTouchStart: (event: React.TouchEvent<HTMLElement>) => void;
 }) {
-  const relatedLinks = item.relatedLinks ?? [];
   const hasImage = Boolean(item.image);
+  const dragPower = Math.min(1, Math.abs(drag.x) / 160);
+  const activeDirection = exitAction ?? (drag.x > 0 ? "more" : drag.x < 0 ? "less" : null);
+  const rotate = exitAction ? (exitAction === "more" ? 22 : -22) : drag.x / 28;
+  const categoryGlow = item.category === "omg" ? "#ff2b2b" : item.category === "lol" ? "#b7ff00" : "#00a7b5";
+  const transform = exitAction
+    ? `translate3d(${exitAction === "more" ? "115vw" : "-115vw"}, ${drag.y * 0.25}px, 0) rotate(${rotate}deg)`
+    : `translate3d(${drag.x}px, ${drag.y * 0.25}px, 0) rotate(${rotate}deg)`;
 
   return (
     <article
-      className={`relative border-b-2 border-zinc-950 py-6 ${
-        isNew ? "bg-[#f4ffe6] pr-4" : ""
-      }`}
+      className="relative h-[min(72svh,680px)] min-h-[500px] cursor-grab touch-none select-none overflow-hidden rounded-[28px] border border-white/10 bg-zinc-950 shadow-[0_28px_80px_rgba(0,0,0,0.38)] active:cursor-grabbing"
+      style={{
+        transform,
+        opacity: exitAction ? 0 : 1,
+        transition: drag.isDragging && !exitAction ? "none" : "transform 280ms cubic-bezier(.2,.85,.25,1), opacity 220ms ease",
+      }}
+      onMouseDown={onMouseStart}
+      onMouseMove={onMouseMove}
+      onMouseUp={onMouseEnd}
+      onMouseLeave={onMouseEnd}
+      onPointerDown={onDragStart}
+      onPointerMove={onDragMove}
+      onPointerUp={onDragEnd}
+      onPointerCancel={onDragCancel}
+      onTouchStart={onTouchStart}
+      onTouchMove={onTouchMove}
+      onTouchEnd={onTouchEnd}
     >
-      <div className="mb-5">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
-            {isNew && (
-              <span className="inline-flex items-center rounded-sm border border-zinc-950 bg-zinc-950 px-2.5 py-1 text-xs font-black text-[#b7ff00]">
-                NEW DROP
-              </span>
-            )}
-            <CategoryMark category={item.category} />
-            <span className="text-xs font-bold uppercase tracking-normal text-zinc-500">
-              {formatPublishedDate(item.publishedAt)}
-            </span>
-          </div>
-          <StoryControls
-            isDisliked={isDisliked}
-            isLiked={isLiked}
-            isSaved={isSaved}
-            onHide={onHide}
-            onSave={onSave}
-            onSignal={onSignal}
-          />
-        </div>
-        <h2 className={`${isLead ? "text-4xl md:text-6xl" : "text-3xl md:text-4xl"} max-w-6xl font-black leading-none text-zinc-950`}>
-          {item.title}
-        </h2>
+      {hasImage ? (
+        // RSS images come from arbitrary publisher/CDN hosts, so use a normal image instead of Next's host allowlist.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={item.image ?? ""}
+          alt={item.title}
+          loading="eager"
+          decoding="async"
+          className="absolute inset-0 h-full w-full object-cover saturate-125 contrast-110"
+          draggable={false}
+        />
+      ) : (
+        <div
+          className="absolute inset-0"
+          style={{
+            background: `radial-gradient(circle at 24% 18%, ${categoryGlow}66, transparent 34%), radial-gradient(circle at 80% 8%, ${categoryGlow}44, transparent 30%), linear-gradient(145deg, #09090b 0%, #18181b 48%, #050505 100%)`,
+          }}
+        />
+      )}
+
+      <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(0,0,0,0.1)_0%,rgba(0,0,0,0.18)_34%,rgba(0,0,0,0.9)_100%)]" />
+      <div
+        className={`pointer-events-none absolute left-6 top-6 z-20 rounded-full border px-5 py-2 text-sm font-black uppercase tracking-normal shadow-2xl transition ${
+          activeDirection === "more"
+            ? "border-[#b7ff00] bg-[#b7ff00] text-zinc-950"
+            : "border-[#ff2b2b] bg-[#ff2b2b] text-white"
+        }`}
+        style={{
+          opacity: exitAction ? 1 : dragPower,
+          transform: `rotate(${activeDirection === "more" ? "-8deg" : "8deg"})`,
+        }}
+      >
+        {activeDirection === "more" ? "More" : "Less"}
       </div>
 
-      <div className={`grid items-start gap-5 ${hasImage ? "md:grid-cols-[300px_1fr]" : "md:grid-cols-1 md:pr-10"}`}>
-        {hasImage && <StoryArt item={item} isLead={isLead} />}
-        <div className={`${isLead ? "text-base" : "text-sm"} max-w-3xl space-y-3 leading-7 text-zinc-700`}>
-          {(item.brief?.length ? item.brief : [item.summary]).map((paragraph, paragraphIndex) => (
+      <div className="absolute left-5 right-5 top-5 z-10 flex flex-wrap items-center gap-2">
+        {isNew && (
+          <span className="rounded-full border border-white/20 bg-white/90 px-3 py-1 text-xs font-black text-zinc-950">
+            NEW
+          </span>
+        )}
+        <CategoryMark category={item.category} />
+        <span className="rounded-full border border-white/15 bg-black/35 px-3 py-1 text-xs font-black uppercase text-white backdrop-blur">
+          {item.source}
+        </span>
+      </div>
+
+      <div className="absolute inset-x-0 bottom-0 z-10 p-5 text-white md:p-6">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs font-black uppercase tracking-normal text-white/65">
+          <span>{formatPublishedDate(item.publishedAt)}</span>
+          <span>{item.agentGenerated ? "Agent brief" : "RSS brief"}</span>
+        </div>
+
+        <h2 className="story-title-clamp text-4xl font-black leading-none tracking-normal text-white md:text-5xl">
+          {item.title}
+        </h2>
+
+        <div className="story-summary-clamp mt-4 space-y-2 text-sm font-semibold leading-6 text-white/82 md:text-base">
+          {(item.brief?.length ? item.brief.slice(0, 2) : [item.summary]).map((paragraph, paragraphIndex) => (
             <p key={paragraphIndex}>{paragraph}</p>
           ))}
         </div>
-      </div>
 
-      <div className="mt-5">
-        <SourceStack item={item} relatedLinks={relatedLinks} />
+        <div className="mt-5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-[11px] font-black uppercase tracking-normal text-white/60">
+            <span>Swipe left</span>
+            <span className="h-1 w-1 rounded-full bg-white/30" />
+            <span>Swipe right</span>
+          </div>
+          <a
+            href={item.link}
+            target="_blank"
+            rel="noreferrer"
+            className="rounded-full border border-white/25 bg-white px-4 py-2 text-xs font-black uppercase tracking-normal text-zinc-950 transition hover:bg-[#b7ff00]"
+          >
+            Read
+          </a>
+        </div>
       </div>
     </article>
   );
 }
-
 function LoadingBriefing() {
   return (
     <div className="mx-auto max-w-5xl px-5 py-8">
@@ -592,12 +532,15 @@ export default function Home() {
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [newStoryIds, setNewStoryIds] = useState<Set<string>>(() => new Set());
-  const [scanMessage, setScanMessage] = useState<string | null>(null);
-  const [storyFilter, setStoryFilter] = useState<StoryFilter>("all");
+  const [, setScanMessage] = useState<string | null>(null);
   const [tasteProfile, setTasteProfile] = useState<TasteProfile>(() => createDefaultTasteProfile());
   const [isTasteLoaded, setIsTasteLoaded] = useState(false);
   const [tasteMessage, setTasteMessage] = useState<string | null>(null);
+  const [reviewedStoryIds, setReviewedStoryIds] = useState<Set<string>>(() => new Set());
+  const [drag, setDrag] = useState<DragState>(emptyDragState);
+  const [exitAction, setExitAction] = useState<DeckAction | null>(null);
   const latestEditionRef = useRef<DailyEdition | null>(null);
+  const dragRef = useRef<DragState>(emptyDragState);
 
   const loadEdition = useCallback(async (options: { refresh?: boolean } = {}) => {
     setIsLoading(true);
@@ -637,7 +580,6 @@ export default function Home() {
           ];
           nextEdition.lead = nextEdition.topStories[0] ?? nextEdition.lead;
           setNewStoryIds(freshIdSet);
-          setStoryFilter("all");
           setScanMessage(
             `${freshIds.length} new ${freshIds.length === 1 ? "signal" : "signals"} jumped to the top.`
           );
@@ -668,35 +610,41 @@ export default function Home() {
       ...createDefaultTasteProfile(),
       lastVisitedAt: new Date().toISOString(),
     });
-    setTasteMessage("Taste reset. Clean slate.");
+    setReviewedStoryIds(new Set());
+    setTasteMessage("Curation reset.");
   }, []);
 
-  const toggleSavedStory = useCallback((item: BriefingItem) => {
-    const isCurrentlySaved = tasteProfile.savedStoryIds.includes(item.id);
-    setTasteProfile((currentProfile) => {
-      const nextSavedStoryIds = toggleValue(currentProfile.savedStoryIds, item.id);
-
-      return {
-        ...currentProfile,
-        savedStoryIds: nextSavedStoryIds,
-      };
-    });
-    setTasteMessage(isCurrentlySaved ? "Removed from saved." : "Saved for this browser.");
-  }, [tasteProfile.savedStoryIds]);
-
-  const tuneStoryPreference = useCallback((item: BriefingItem, signal: TasteSignal) => {
-    setTasteProfile((currentProfile) => tuneStory(currentProfile, item, signal));
-    setTasteMessage(signal === "more" ? "Got it. Similar stories get a nudge up." : "Dialed down. Less of that.");
+  const commitDrag = useCallback((nextDrag: DragState) => {
+    dragRef.current = nextDrag;
+    setDrag(nextDrag);
   }, []);
 
-  const hideStory = useCallback((item: BriefingItem) => {
-    setTasteProfile((currentProfile) => ({
-      ...currentProfile,
-      hiddenStoryIds: uniqueValues([item.id, ...currentProfile.hiddenStoryIds]),
-      savedStoryIds: currentProfile.savedStoryIds.filter((storyId) => storyId !== item.id),
-    }));
-    setTasteMessage("Hidden from this browser.");
-  }, []);
+  const movePastStory = useCallback((item: BriefingItem) => {
+    setReviewedStoryIds((currentIds) => new Set([...currentIds, item.id]));
+    commitDrag(emptyDragState);
+    setExitAction(null);
+  }, [commitDrag]);
+
+  const applyDeckAction = useCallback(
+    (item: BriefingItem, action: DeckAction) => {
+      setTasteProfile((currentProfile) => tuneStory(currentProfile, item, action));
+      setTasteMessage(deckActionMessage(action));
+      movePastStory(item);
+    },
+    [movePastStory]
+  );
+
+  const throwCard = useCallback(
+    (item: BriefingItem, action: DeckAction) => {
+      if (exitAction) {
+        return;
+      }
+
+      setExitAction(action);
+      window.setTimeout(() => applyDeckAction(item, action), 260);
+    },
+    [applyDeckAction, exitAction]
+  );
 
   useEffect(() => {
     loadEdition();
@@ -755,35 +703,144 @@ export default function Home() {
     }
   }, [edition, isLoading, loadEdition, now]);
 
+  useEffect(() => {
+    setReviewedStoryIds(new Set());
+    commitDrag(emptyDragState);
+    setExitAction(null);
+  }, [commitDrag, edition?.id]);
+
+  const handleDragStart = useCallback((event: React.PointerEvent<HTMLElement>) => {
+    if (event.pointerType !== "pen" || event.button !== 0) {
+      return;
+    }
+
+    if ((event.target as HTMLElement).closest("a")) {
+      return;
+    }
+
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    commitDrag({
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      x: 0,
+      y: 0,
+      isDragging: true,
+    });
+  }, [commitDrag]);
+
+  const handleDragMove = useCallback((event: React.PointerEvent<HTMLElement>) => {
+    const currentDrag = dragRef.current;
+    if (event.pointerType !== "pen" || !currentDrag.isDragging || currentDrag.pointerId !== event.pointerId) {
+      return;
+    }
+
+    event.preventDefault();
+    commitDrag({
+      ...currentDrag,
+      x: event.clientX - currentDrag.startX,
+      y: event.clientY - currentDrag.startY,
+    });
+  }, [commitDrag]);
+
+  const handleDragCancel = useCallback(() => {
+    commitDrag(emptyDragState);
+  }, [commitDrag]);
+
+  const handleMouseStart = useCallback((event: React.MouseEvent<HTMLElement>) => {
+    if (event.button !== 0 || (event.target as HTMLElement).closest("a")) {
+      return;
+    }
+
+    event.preventDefault();
+    commitDrag({
+      pointerId: null,
+      startX: event.clientX,
+      startY: event.clientY,
+      x: 0,
+      y: 0,
+      isDragging: true,
+    });
+  }, [commitDrag]);
+
+  const handleMouseMove = useCallback((event: React.MouseEvent<HTMLElement>) => {
+    const currentDrag = dragRef.current;
+    if (!currentDrag.isDragging) {
+      return;
+    }
+
+    event.preventDefault();
+    commitDrag({
+      ...currentDrag,
+      x: event.clientX - currentDrag.startX,
+      y: event.clientY - currentDrag.startY,
+    });
+  }, [commitDrag]);
+
+  const handleTouchStart = useCallback((event: React.TouchEvent<HTMLElement>) => {
+    if ((event.target as HTMLElement).closest("a")) {
+      return;
+    }
+
+    const touch = event.touches[0];
+    if (!touch) {
+      return;
+    }
+
+    commitDrag({
+      pointerId: null,
+      startX: touch.clientX,
+      startY: touch.clientY,
+      x: 0,
+      y: 0,
+      isDragging: true,
+    });
+  }, [commitDrag]);
+
+  const handleTouchMove = useCallback((event: React.TouchEvent<HTMLElement>) => {
+    const touch = event.touches[0];
+    if (!touch) {
+      return;
+    }
+
+    const currentDrag = dragRef.current;
+    if (!currentDrag.isDragging) {
+      return;
+    }
+
+    const x = touch.clientX - currentDrag.startX;
+    const y = touch.clientY - currentDrag.startY;
+
+    if (Math.abs(x) > 8 && Math.abs(x) > Math.abs(y) && event.cancelable) {
+      event.preventDefault();
+    }
+
+    commitDrag({
+      ...currentDrag,
+      x,
+      y,
+    });
+  }, [commitDrag]);
+
   if (isLoading && !edition) {
     return <LoadingBriefing />;
   }
 
-  const countdownMs = edition ? new Date(edition.nextDropAt).getTime() - now : 0;
   const unhiddenStories = edition
     ? edition.topStories.filter((item) => !tasteProfile.hiddenStoryIds.includes(item.id))
     : [];
-  const hiddenCount = edition ? edition.topStories.length - unhiddenStories.length : 0;
-  const savedCount = tasteProfile.savedStoryIds.length;
   const hasTaste = Boolean(
-    hiddenCount ||
-      savedCount ||
+    tasteProfile.hiddenStoryIds.length ||
+      tasteProfile.savedStoryIds.length ||
       tasteProfile.likedStoryIds.length ||
       tasteProfile.dislikedStoryIds.length ||
+      tasteProfile.skippedStoryIds.length ||
       Object.values(tasteProfile.categoryWeights).some((weight) => weight !== 0) ||
       Object.values(tasteProfile.sourceWeights).some((weight) => weight !== 0) ||
       Object.values(tasteProfile.topicWeights).some((weight) => weight !== 0)
   );
-  const categoryCounts = unhiddenStories.reduce(
-    (counts, item) => {
-      counts[item.category] += 1;
-      return counts;
-    },
-    { omg: 0, lol: 0, fyi: 0 } satisfies Record<BriefingCategory, number>
-  );
-  const filteredStories =
-    storyFilter === "all" ? unhiddenStories : unhiddenStories.filter((item) => item.category === storyFilter);
-  const visibleStories = filteredStories
+  const visibleStories = unhiddenStories
     .map((item, index) => ({
       item,
       index,
@@ -791,48 +848,103 @@ export default function Home() {
     }))
     .sort((a, b) => b.tasteScore - a.tasteScore || a.index - b.index)
     .map(({ item }) => item);
+  const deckStories = visibleStories.filter((item) => !reviewedStoryIds.has(item.id));
+  const currentStory = deckStories[0] ?? null;
+  const nextStory = deckStories[1] ?? null;
+  const completedCount = visibleStories.length - deckStories.length;
+  const progressCurrent = visibleStories.length > 0 ? Math.min(visibleStories.length, completedCount + 1) : 0;
+  const trainedCategory = mostTrainedCategory(tasteProfile);
+
+  const handleDeckDragEnd = (event: React.PointerEvent<HTMLElement>) => {
+    const currentDrag = dragRef.current;
+    if (currentDrag.pointerId === event.pointerId && event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+
+    if (!currentStory) {
+      commitDrag(emptyDragState);
+      return;
+    }
+
+    if (Math.abs(currentDrag.x) >= 120) {
+      throwCard(currentStory, currentDrag.x > 0 ? "more" : "less");
+      return;
+    }
+
+    commitDrag(emptyDragState);
+  };
+
+  const handleDeckMouseEnd = () => {
+    const currentDrag = dragRef.current;
+    if (!currentDrag.isDragging) {
+      return;
+    }
+
+    if (!currentStory) {
+      commitDrag(emptyDragState);
+      return;
+    }
+
+    if (Math.abs(currentDrag.x) >= 90) {
+      throwCard(currentStory, currentDrag.x > 0 ? "more" : "less");
+      return;
+    }
+
+    commitDrag(emptyDragState);
+  };
+
+  const handleDeckTouchEnd = () => {
+    const currentDrag = dragRef.current;
+    if (!currentStory) {
+      commitDrag(emptyDragState);
+      return;
+    }
+
+    if (Math.abs(currentDrag.x) >= 90) {
+      throwCard(currentStory, currentDrag.x > 0 ? "more" : "less");
+      return;
+    }
+
+    commitDrag(emptyDragState);
+  };
+
+  const handleDeckKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (!currentStory) {
+      return;
+    }
+
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      throwCard(currentStory, "less");
+    }
+
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      throwCard(currentStory, "more");
+    }
+
+  };
 
   return (
-    <main className="min-h-screen bg-zinc-100 text-zinc-950">
-      <header className="border-b-2 border-zinc-950 bg-zinc-950 text-white">
-        <div className="mx-auto grid max-w-6xl gap-5 px-5 py-5 md:grid-cols-[1fr_auto] md:items-end">
+    <main className="min-h-screen bg-[#f6f5f1] text-zinc-950">
+      <header className="border-b border-zinc-200 bg-white">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-end justify-between gap-3 px-5 py-3">
           <div>
-            <h1 className="mt-1 max-w-4xl text-4xl font-black leading-none md:text-6xl">
+            <h1 className="text-2xl font-black leading-none md:text-5xl">
               <span className="text-[#ff2b2b]">OMG.</span>{" "}
               <span className="text-[#b7ff00]">LOL.</span>{" "}
-              <span className="text-[#00d5e5]">FYI.</span>
+              <span className="text-[#00a7b5]">FYI.</span>
             </h1>
-            <p className="mt-3 max-w-2xl text-sm font-semibold leading-6 text-zinc-400 md:text-base">
-              AI news that knows when to panic, when to laugh, and when to save the link.
-            </p>
+            <p className="mt-1 text-xs font-semibold text-zinc-600 md:text-sm">AI news, one card at a time.</p>
           </div>
-          <div className="flex flex-col gap-2 md:items-end">
-            {edition && (
-              <div className="min-w-56 rounded-md border border-white/15 bg-white/[0.06] px-4 py-3 text-right">
-                <p className="text-xs font-black uppercase tracking-normal text-zinc-400">Next drop in</p>
-                <p className="font-mono text-3xl font-black leading-none text-[#b7ff00] md:text-4xl">
-                  {formatCountdown(countdownMs)}
-                </p>
-                <p className="mt-1 text-xs font-semibold text-zinc-400">
-                  Updated {formatRelativeTime(edition.generatedAt)}. Drops at {formatTime(edition.nextDropAt)}.
-                </p>
-                <div className={`scan-ribbon mt-3 ${isLoading ? "is-scanning" : ""}`}>
-                  <button
-                    onClick={() => loadEdition({ refresh: true })}
-                    disabled={isLoading}
-                    className="relative z-10 w-full rounded-md bg-white px-3 py-2 text-sm font-black text-zinc-950 transition hover:bg-[#b7ff00] disabled:cursor-not-allowed"
-                  >
-                    {isLoading ? "Scanning" : "Scan now"}
-                  </button>
-                </div>
-                {scanMessage && (
-                  <p className="mt-2 text-xs font-bold text-zinc-300" role="status">
-                    {scanMessage}
-                  </p>
-                )}
-              </div>
-            )}
-          </div>
+          {edition && (
+            <div className="text-left md:text-right">
+              <p className="text-xs font-black uppercase tracking-normal text-zinc-500">
+                Updated {formatRelativeTime(edition.generatedAt)}
+              </p>
+              <p className="mt-1 text-sm font-bold text-zinc-700">{edition.sources.length} sources</p>
+            </div>
+          )}
         </div>
       </header>
 
@@ -845,124 +957,92 @@ export default function Home() {
       )}
 
       {edition && (
-        <section className="mx-auto max-w-6xl px-5 py-4">
-          <div className="mb-3 grid gap-2 md:grid-cols-3">
-            {(["omg", "lol", "fyi"] as BriefingCategory[]).map((category) => {
-              const mark = categoryMarks[category];
-              const isActive = storyFilter === category;
-
-              return (
-                <button
-                  key={category}
-                  onClick={() => setStoryFilter((currentFilter) => (currentFilter === category ? "all" : category))}
-                  className={`border text-left transition ${
-                    isActive
-                      ? "border-zinc-950 bg-zinc-950 text-white"
-                      : "border-zinc-300 bg-white text-zinc-950 hover:border-zinc-950"
-                  }`}
-                >
-                  <div className={`h-1 ${mark.accent}`} />
-                  <div className="px-3 py-2.5">
-                    <div className="flex items-baseline justify-between gap-3">
-                      <p className="text-2xl font-black">{mark.label}</p>
-                      <p className={`text-xs font-black uppercase tracking-normal ${isActive ? "text-zinc-400" : "text-zinc-500"}`}>
-                        {categoryCounts[category]} signals
-                      </p>
-                    </div>
-                    <p className={`mt-1 text-xs font-black uppercase tracking-normal ${isActive ? "text-zinc-400" : "text-zinc-500"}`}>
-                      {mark.line}
-                    </p>
-                    <p className={`mt-1 text-sm font-semibold leading-5 ${isActive ? "text-zinc-300" : "text-zinc-600"}`}>
-                      {mark.point}
-                    </p>
-                  </div>
-                </button>
-              );
-            })}
+        <section className="mx-auto max-w-[460px] px-5 py-3">
+          <div className="mb-3 rounded-2xl border border-zinc-200 bg-white/80 px-3 py-2 shadow-sm backdrop-blur">
+            <div className="grid grid-cols-[1fr_auto] items-center gap-3">
+              <div className="min-w-0 flex-1">
+                <DeckProgress current={progressCurrent} total={Math.max(visibleStories.length, 1)} />
+                <p className="mt-1 text-xs font-black text-zinc-700">
+                  {visibleStories.length === 0
+                    ? "No cards right now."
+                    : `${progressCurrent} of ${visibleStories.length}`}
+                  {tasteProfile.trainingActions > 0 ? ` · ${tasteProfile.trainingActions} trained` : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={resetTasteProfile}
+                disabled={!hasTaste}
+                className="w-16 rounded-xl border border-zinc-300 bg-white px-3 py-2 text-xs font-black text-zinc-700 transition hover:border-zinc-950 hover:text-zinc-950 disabled:invisible"
+              >
+                Reset
+              </button>
+            </div>
           </div>
 
-          <div className="border-y-2 border-zinc-950 bg-white px-4">
-            <div className="grid gap-4 border-b border-zinc-800 bg-zinc-950 px-4 py-4 text-white md:grid-cols-[140px_1fr]">
-              <div>
-                <p className="text-xs font-black uppercase tracking-normal text-zinc-400">Editor&apos;s take</p>
-                <p className="mt-2 text-[11px] font-bold uppercase tracking-normal text-zinc-500">
-                  Filed {formatPublishedDate(edition.take.filedAt)}
-                </p>
-                <div className="mt-2 h-1.5 w-20 bg-[#ff2b2b]" />
+          <div
+            tabIndex={0}
+            onKeyDown={handleDeckKeyDown}
+            className="relative mx-auto max-w-[440px] outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-4"
+          >
+            {currentStory && (
+              <div className="mb-3 flex items-center justify-between px-2 text-xs font-black uppercase tracking-normal text-zinc-500">
+                <span className="text-[#ff2b2b]">← Less like this</span>
+                <span className="text-zinc-950">More like this →</span>
               </div>
-              <div>
-                <p className="max-w-4xl text-xl font-black leading-tight text-white md:text-2xl">{edition.take.headline}</p>
-                <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-black uppercase tracking-normal text-zinc-400">
-                  <span>{edition.take.signalCount} signals in play</span>
-                  <span>{edition.take.sourceCount} sources in stack</span>
-                </div>
-                <p className="mt-1 max-w-4xl text-xs font-semibold leading-5 text-zinc-500">
-                  Built from {formatSourceRollcall(edition.take.sources)}.
-                </p>
-                <p className="mt-2 max-w-4xl text-sm leading-6 text-zinc-300 md:text-base">{edition.take.body}</p>
+            )}
+            {nextStory && (
+              <>
+                <div className="pointer-events-none absolute inset-x-5 top-12 z-0 h-[min(76svh,720px)] min-h-[520px] rotate-3 rounded-lg border-2 border-zinc-300 bg-white shadow-[4px_4px_0_#d4d4d8]" />
+                <div className="pointer-events-none absolute inset-x-8 top-16 z-0 h-[min(76svh,720px)] min-h-[520px] rotate-6 rounded-lg border-2 border-zinc-200 bg-white" />
+              </>
+            )}
+
+            {currentStory ? (
+              <div key={currentStory.id} className="swipe-card-enter relative z-10">
+                <StoryDeckCard
+                  drag={drag}
+                  exitAction={exitAction}
+                  item={currentStory}
+                  isNew={newStoryIds.has(currentStory.id)}
+                  onDragCancel={handleDragCancel}
+                  onDragEnd={handleDeckDragEnd}
+                  onDragMove={handleDragMove}
+                  onDragStart={handleDragStart}
+                  onMouseEnd={handleDeckMouseEnd}
+                  onMouseMove={handleMouseMove}
+                  onMouseStart={handleMouseStart}
+                  onTouchEnd={handleDeckTouchEnd}
+                  onTouchMove={handleTouchMove}
+                  onTouchStart={handleTouchStart}
+                />
               </div>
-            </div>
-            <div className="border-b border-zinc-200 bg-zinc-50 px-4 py-2 text-sm font-bold text-zinc-600">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <span>
-                  Showing {visibleStories.length} of {edition.topStories.length} signals from {edition.sources.length} sources.{" "}
-                  {hasTaste
-                    ? `${savedCount} saved, ${hiddenCount} hidden. Taste lives on this browser.`
-                    : "Use the story buttons to tune this browser."}
-                </span>
-                <div className="flex flex-wrap items-center gap-2">
-                  {tasteMessage && (
-                    <span className="rounded-sm border border-zinc-950 bg-zinc-950 px-3 py-1 text-xs font-black text-[#b7ff00]" role="status">
-                      {tasteMessage}
-                    </span>
-                  )}
-                  {hasTaste && (
-                    <button
-                      onClick={resetTasteProfile}
-                      className="rounded-md border border-zinc-300 bg-white px-3 py-1 text-xs font-black text-zinc-700 transition hover:border-zinc-950 hover:text-zinc-950"
-                    >
-                      Reset taste
-                    </button>
-                  )}
+            ) : (
+              <div className="rounded-lg border-2 border-zinc-950 bg-white px-5 py-12 text-center shadow-[8px_8px_0_#18181b]">
+                <p className="text-3xl font-black leading-tight">You are caught up.</p>
+                <p className="mx-auto mt-3 max-w-xl text-sm font-semibold leading-6 text-zinc-600">
+                  Reset curation to review the deck again.
+                </p>
+                {trainedCategory && (
+                  <p className="mt-4 text-xs font-black uppercase tracking-normal text-zinc-500">
+                    Strongest signal: {categoryMarks[trainedCategory].label}
+                  </p>
+                )}
+                <div className="mt-6 flex flex-wrap justify-center gap-2">
                   <button
-                    onClick={() => setStoryFilter("all")}
-                    disabled={storyFilter === "all"}
-                    className="rounded-md border border-zinc-300 bg-white px-3 py-1 text-xs font-black text-zinc-700 transition hover:border-zinc-950 hover:text-zinc-950 disabled:cursor-default disabled:opacity-50 disabled:hover:border-zinc-300 disabled:hover:text-zinc-700"
+                    type="button"
+                    onClick={() => setReviewedStoryIds(new Set())}
+                    className="rounded-md border-2 border-zinc-950 bg-zinc-950 px-4 py-3 text-sm font-black text-white"
                   >
-                    All signals
+                    Review again
                   </button>
                 </div>
               </div>
-            </div>
-
-            {visibleStories.length === 0 && (
-              <div className="border-b-2 border-zinc-950 px-4 py-10">
-                <p className="text-3xl font-black leading-tight">Nothing in this lane right now.</p>
-                <p className="mt-2 max-w-2xl text-sm font-semibold leading-6 text-zinc-600">
-                  Switch back to all signals or reset taste if you hid too much. The machine is obedient, sometimes rudely so.
-                </p>
-              </div>
             )}
-
-            {visibleStories.map((item, index) => (
-              <div key={item.id} id={`story-${item.id}`}>
-                <StoryItem
-                  item={item}
-                  isDisliked={tasteProfile.dislikedStoryIds.includes(item.id)}
-                  isLead={index === 0}
-                  isLiked={tasteProfile.likedStoryIds.includes(item.id)}
-                  isNew={newStoryIds.has(item.id)}
-                  isSaved={tasteProfile.savedStoryIds.includes(item.id)}
-                  onHide={() => hideStory(item)}
-                  onSave={() => toggleSavedStory(item)}
-                  onSignal={(signal) => tuneStoryPreference(item, signal)}
-                />
-              </div>
-            ))}
           </div>
 
-          <footer className="py-5 text-sm text-zinc-500">
-            Sources: {edition.sources.join(", ")}
+          <footer className="py-5 text-xs font-semibold text-zinc-500">
+            Swipe right for more like this. Swipe left for less.
           </footer>
         </section>
       )}
