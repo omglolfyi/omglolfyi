@@ -416,7 +416,7 @@ function StoryDeckCard({
 
   return (
     <article
-      className="relative h-[min(72svh,680px)] min-h-[500px] cursor-grab touch-none select-none overflow-hidden rounded-[28px] border border-white/10 bg-zinc-950 shadow-[0_28px_80px_rgba(0,0,0,0.38)] active:cursor-grabbing"
+      className="relative h-[calc(100dvh-260px-env(safe-area-inset-bottom))] min-h-[420px] max-h-[620px] cursor-grab touch-none select-none overflow-hidden rounded-[28px] border border-white/10 bg-zinc-950 shadow-[0_28px_80px_rgba(0,0,0,0.38)] active:cursor-grabbing md:h-[min(72svh,680px)] md:min-h-[500px] md:max-h-none"
       style={{
         transform,
         opacity: exitAction ? 0 : 1,
@@ -506,7 +506,17 @@ function StoryDeckCard({
           <a
             href={item.link}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
+            onClick={(event) => event.stopPropagation()}
+            onMouseDown={(event) => event.stopPropagation()}
+            onMouseMove={(event) => event.stopPropagation()}
+            onMouseUp={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+            onPointerMove={(event) => event.stopPropagation()}
+            onPointerUp={(event) => event.stopPropagation()}
+            onTouchStart={(event) => event.stopPropagation()}
+            onTouchMove={(event) => event.stopPropagation()}
+            onTouchEnd={(event) => event.stopPropagation()}
             className="rounded-full border border-white/25 bg-white px-4 py-2 text-xs font-black uppercase tracking-normal text-zinc-950 transition hover:bg-[#b7ff00]"
           >
             Read
@@ -928,17 +938,19 @@ export default function Home() {
   return (
     <main className="min-h-screen bg-[#f6f5f1] text-zinc-950">
       <header className="border-b border-zinc-200 bg-white">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-end justify-between gap-3 px-5 py-3">
+        <div className="mx-auto flex max-w-6xl items-end justify-between gap-3 px-5 py-2.5 md:py-3">
           <div>
-            <h1 className="text-2xl font-black leading-none md:text-5xl">
-              <span className="text-[#ff2b2b]">OMG.</span>{" "}
-              <span className="text-[#b7ff00]">LOL.</span>{" "}
-              <span className="text-[#00a7b5]">FYI.</span>
+            <h1 className="flex flex-wrap items-center gap-1.5 text-2xl font-black leading-none md:gap-2 md:text-5xl">
+              <span className="rounded-md bg-zinc-950 px-1.5 py-1 text-[#ff2b2b] md:px-2">OMG.</span>
+              <span className="rounded-md bg-zinc-950 px-1.5 py-1 text-[#b7ff00] md:px-2">LOL.</span>
+              <span className="rounded-md bg-zinc-950 px-1.5 py-1 text-[#00d5e5] md:px-2">FYI.</span>
             </h1>
-            <p className="mt-1 text-xs font-semibold text-zinc-600 md:text-sm">AI news, one card at a time.</p>
+            <p className="sr-only md:not-sr-only md:mt-1 md:text-sm md:font-semibold md:text-zinc-600">
+              AI news, one card at a time.
+            </p>
           </div>
           {edition && (
-            <div className="text-left md:text-right">
+            <div className="hidden text-right md:block">
               <p className="text-xs font-black uppercase tracking-normal text-zinc-500">
                 Updated {formatRelativeTime(edition.generatedAt)}
               </p>
@@ -957,7 +969,7 @@ export default function Home() {
       )}
 
       {edition && (
-        <section className="mx-auto max-w-[460px] px-5 py-3">
+        <section className="mx-auto max-w-[460px] px-5 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-2 md:py-3">
           <div className="mb-3 rounded-2xl border border-zinc-200 bg-white/80 px-3 py-2 shadow-sm backdrop-blur">
             <div className="grid grid-cols-[1fr_auto] items-center gap-3">
               <div className="min-w-0 flex-1">
@@ -993,8 +1005,8 @@ export default function Home() {
             )}
             {nextStory && (
               <>
-                <div className="pointer-events-none absolute inset-x-5 top-12 z-0 h-[min(76svh,720px)] min-h-[520px] rotate-3 rounded-lg border-2 border-zinc-300 bg-white shadow-[4px_4px_0_#d4d4d8]" />
-                <div className="pointer-events-none absolute inset-x-8 top-16 z-0 h-[min(76svh,720px)] min-h-[520px] rotate-6 rounded-lg border-2 border-zinc-200 bg-white" />
+                <div className="pointer-events-none absolute inset-x-5 top-12 z-0 h-[calc(100dvh-260px-env(safe-area-inset-bottom))] min-h-[420px] max-h-[620px] rotate-3 rounded-[28px] border border-zinc-300 bg-white shadow-[4px_4px_0_#d4d4d8] md:h-[min(76svh,720px)] md:min-h-[520px] md:max-h-none" />
+                <div className="pointer-events-none absolute inset-x-8 top-16 z-0 h-[calc(100dvh-260px-env(safe-area-inset-bottom))] min-h-[420px] max-h-[620px] rotate-6 rounded-[28px] border border-zinc-200 bg-white md:h-[min(76svh,720px)] md:min-h-[520px] md:max-h-none" />
               </>
             )}
 
